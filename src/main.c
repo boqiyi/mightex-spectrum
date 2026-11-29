@@ -287,7 +287,9 @@ static void layout_left(bool force)
     int preview_y = status_y + status_height + 4;
     int apply_y = preview_y + 144;
     int cal_y = preview ? apply_y + 39 : preview_y + 4;
-    int fit_y = cal_y + 315;
+    const int table_y = cal_y + 140, row_height = 19;
+    const int row_count = (int)_countof(app.hg_rows);
+    int fit_y = table_y + row_height * row_count + 4;
     int edit_y = fit_y + cal_height + 3;
     int stop_y = edit_y + 70;
     app.left_content = stop_y + 30 + 9;
@@ -327,9 +329,9 @@ static void layout_left(bool force)
     }
     const int column_edges[] = {origin.left, origin.left + dip(col),
                                 origin.left + dip(2 * col), origin.left + dip(w)};
-    int row_top = origin.top + dip(cal_y + 140);
-    for (int row = 0; row < HG_STANDARD_COUNT + 3; ++row) {
-        int row_bottom = origin.top + dip(cal_y + 140 + 19 * (row + 1));
+    int row_top = origin.top + dip(table_y);
+    for (int row = 0; row < row_count; ++row) {
+        int row_bottom = origin.top + dip(table_y + row_height * (row + 1));
         for (int i = 0; i < 3; ++i)
             move_pixels(app.hg_rows[row][i], (RECT){column_edges[i], row_top, column_edges[i + 1], row_bottom});
         row_top = row_bottom;
@@ -339,7 +341,7 @@ static void layout_left(bool force)
     move(app.quick, origin, half + 8, edit_y, w - half - 8, 28);
     move(app.import, origin, 0, edit_y + 33, w, 28);
     move(app.left_stop, origin, (w - 96) / 2, stop_y, 96, 30);
-    InvalidateRect(app.left_panel, NULL, FALSE);
+    RedrawWindow(app.left_panel, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 static void set_left_text(HWND window, const wchar_t *text)
@@ -355,33 +357,20 @@ static void scroll_left(int position)
     if (old == app.left_scroll) return;
 
     int delta = dip(old) - dip(app.left_scroll);
-    RECT client;
-    GetClientRect(app.left_panel, &client);
     HDWP batch = BeginDeferWindowPos(64);
     for (HWND child = GetWindow(app.left_panel, GW_CHILD); child && batch; child = GetWindow(child, GW_HWNDNEXT)) {
         RECT bounds;
         GetWindowRect(child, &bounds);
         MapWindowPoints(HWND_DESKTOP, app.left_panel, (POINT *)&bounds, 2);
-        UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE;
-        int top = bounds.top + delta, bottom = bounds.bottom + delta;
-        if (!IsWindowVisible(child) ||
-            (bounds.bottom <= 0 && bottom <= 0) ||
-            (bounds.top >= client.bottom && top >= client.bottom)) flags |= SWP_NOREDRAW;
-        batch = DeferWindowPos(batch, child, NULL, bounds.left, top, 0, 0, flags);
+        batch = DeferWindowPos(batch, child, NULL, bounds.left, bounds.top + delta, 0, 0,
+                               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOREDRAW);
     }
     if (!batch || !EndDeferWindowPos(batch)) {
         layout_left(true);
         return;
     }
 
-    /* LEDs are painted by the panel. The child moves invalidate their own areas. */
-    const int led_tops[] = {12, 316};
-    for (int i = 0; i < _countof(led_tops); ++i) {
-        RECT led = {dip(12), dip(led_tops[i]) - dip(old), dip(30), dip(led_tops[i] + 18) - dip(old)};
-        InvalidateRect(app.left_panel, &led, FALSE);
-        OffsetRect(&led, 0, delta);
-        InvalidateRect(app.left_panel, &led, FALSE);
-    }
+    RedrawWindow(app.left_panel, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 static void reveal_left_range(HWND first, HWND last)
