@@ -4,7 +4,7 @@
 
 ## 安装与采集
 
-1. 从本仓库的 [v1.2.0 发布页](https://github.com/boqiyi/mightex-spectrum/releases/tag/v1.2.0) 下载 **mightex-spectrum-x64.exe**，放到可写目录。
+1. 从本仓库的 [最新版发布页](https://github.com/boqiyi/mightex-spectrum/releases/latest) 下载 **mightex-spectrum-x64.exe**，放到可写目录。
 2. 从 Mightex 官网下载相机软件包。按 [安装与使用说明](docs/安装与使用说明.md#在-windows-11-安装驱动) 安装 x64 驱动，将包内 `SDK/Lib/x64` 的 `CCD_USBCamera_SDK.dll` 和 `LinearCameraUsbLib.dll` 复制到 EXE 同目录。
 3. 连接相机，打开程序并等待设备就绪。设置曝光后点击 **开始采集**。如需连续保存，选择 **开始并记录 Excel**。停止后，程序在 EXE 旁的 `recordings` 子目录结算工作簿。
 

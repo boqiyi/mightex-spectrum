@@ -2682,7 +2682,10 @@ static LRESULT CALLBACK app_proc(HWND window, UINT message, WPARAM wp, LPARAM lp
         update_controls();
         return 0;
     case WM_SIZE:
-        if (wp != SIZE_MINIMIZED) layout();
+        if (wp != SIZE_MINIMIZED) {
+            layout();
+            RedrawWindow(window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        }
         return 0;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *limits = (MINMAXINFO *)lp;
