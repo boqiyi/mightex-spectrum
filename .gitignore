@@ -1,0 +1,19 @@
+# Local runnable package, official resources and generated builds
+/dist/
+/drivers/
+/vendor/
+/build/
+/out/
+/.vs/
+recordings/
+*.xlsx
+*.csv
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.user
+CMakeUserPresets.json
