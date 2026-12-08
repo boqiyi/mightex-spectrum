@@ -111,3 +111,9 @@
 #define ID_RESOLVING_POWER    527
 #define ID_HG_STATE           528
 #define ID_HG_PREVIEW         529
+
+#define ID_OUTPUT_STATUS 135
+#define IDD_OUTPUT_STATUS 252
+#define IDC_STATUS_TEXT 530
+#define IDC_STATUS_COPY 531
+#define IDC_STATUS_REFRESH 532

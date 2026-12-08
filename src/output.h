@@ -11,12 +11,20 @@ typedef struct {
 typedef enum { OUTPUT_IDLE, OUTPUT_ACTIVE, OUTPUT_FINISHING, OUTPUT_DONE, OUTPUT_FAILED } OutputState;
 typedef struct {
     OutputState state;
-    unsigned frames;
+    unsigned frames;       /* Frames written before finalization; retained on failure. */
+    unsigned saved_frames; /* Frames in a complete workbook/CSV at path, including a retained staging file. */
+    bool file_complete;
+    DWORD error;
+    wchar_t path[SPECTRUM_PATH];
+    wchar_t reason[240];
     wchar_t detail[200];
 } OutputStatus;
 typedef struct {
     OutputStatus book, batch;
     unsigned live_errors;
+    bool live_failed;
+    DWORD live_error;
+    wchar_t live_path[SPECTRUM_PATH];
 } OutputView;
 
 /* NULL places recordings beside the running executable. */

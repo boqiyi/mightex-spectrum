@@ -7,7 +7,8 @@
 
 HgFrameStatus analysis_hg_add_frame(HgAverage *average, const CameraView *frame)
 {
-    if (frame->generation <= average->generation) return HG_FRAME_IGNORED;
+    if (average->count >= HG_AVERAGE_FRAMES || frame->generation <= average->generation)
+        return HG_FRAME_IGNORED;
     average->generation = frame->generation;
     if (average->exposure_us != frame->frame_exposure_us) {
         memset(average->sum, 0, sizeof(average->sum));

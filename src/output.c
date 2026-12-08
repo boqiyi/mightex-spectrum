@@ -29,11 +29,12 @@ typedef struct {
 static struct {
     SRWLOCK lock;
     HANDLE event, thread;
-    bool closing, live, full_rate, live_pending, live_queued;
+    bool closing, live, full_rate, live_pending, live_queued, live_failed;
     wchar_t recording_root[SPECTRUM_PATH];
     uint64_t session;
     ULONGLONG next_live;
     unsigned live_errors;
+    DWORD live_error;
     wchar_t live_path[SPECTRUM_PATH];
     Spectrum latest;
     Calibration map;
@@ -352,7 +353,7 @@ void output_frame(const CameraView *frame)
     if (targets && writer.count == QUEUE_SIZE) {
         if (targets & WRITE_BOOK) { writer.book.overflow = true; mark_finishing(&writer.book); }
         if (targets & WRITE_BATCH) { writer.batch.overflow = true; mark_finishing(&writer.batch); }
-        if (targets & WRITE_LIVE) ++writer.live_errors;
+        if (targets & WRITE_LIVE) { ++writer.live_errors; writer.live_failed = true; writer.live_error = ERROR_NOT_ENOUGH_QUOTA; }
         targets = 0;
     }
     if (targets) {
@@ -439,6 +440,7 @@ static bool publish_book(Job *job)
 
 static void finish_job(Job *job, bool book, bool failed)
 {
+    DWORD error = failed ? GetLastError() : ERROR_SUCCESS;
     AcquireSRWLockExclusive(&writer.lock);
     mark_finishing(job);
     unsigned frames = job->status.frames;
@@ -446,38 +448,68 @@ static void finish_job(Job *job, bool book, bool failed)
     bool identity_changed = job->identity_changed;
     bool incomplete = overflow || identity_changed || (!book && job->remaining);
     ReleaseSRWLockExclusive(&writer.lock);
-    bool saved = false;
+    bool saved = false, complete = false, retained = false, close_failed = false;
+    SetLastError(ERROR_SUCCESS);
     if (book && job->xlsx) {
-        bool closed = xlsx_close(job->xlsx);
+        complete = xlsx_close(job->xlsx);
         job->xlsx = NULL;
-        saved = closed && frames && publish_book(job);
-        if (!saved) DeleteFileW(job->pending);
+        close_failed = !complete;
+        if (close_failed && GetLastError()) error = GetLastError();
+        if (complete && frames) {
+            saved = publish_book(job);
+            if (!saved) error = GetLastError();
+        }
+        /* A failed rename must never destroy a closed workbook. An unfinished
+           workbook is also retained, but cannot be advertised as readable. */
+        if (!saved) {
+            retained = GetFileAttributesW(job->pending) != INVALID_FILE_ATTRIBUTES;
+            if (!frames && !failed && complete && retained) {
+                DeleteFileW(job->pending);
+                retained = false;
+            }
+        }
     }
+    if (book && !saved && !retained && job->pending[0])
+        retained = GetFileAttributesW(job->pending) != INVALID_FILE_ATTRIBUTES;
     if (!book && job->csv) {
         saved = publish(job->csv, job->pending, job->final, frames && !failed && !incomplete);
         job->csv = NULL;
+        complete = saved;
+        if (!saved && !incomplete) error = GetLastError();
     }
     AcquireSRWLockExclusive(&writer.lock);
     OutputStatus *status = &job->status;
     unsigned target = book ? WRITE_BOOK : WRITE_BATCH;
     for (unsigned i = 0; i < writer.count; ++i)
         writer.queue[(writer.start + i) % QUEUE_SIZE].targets &= ~target;
-    if (failed || incomplete || (frames && !saved)) status->state = OUTPUT_FAILED;
-    else status->state = OUTPUT_DONE;
+    status->state = failed || incomplete || close_failed || (frames && !saved) ? OUTPUT_FAILED : OUTPUT_DONE;
+    status->file_complete = complete && (saved || retained);
+    status->saved_frames = status->file_complete ? frames : 0;
+    status->error = status->state == OUTPUT_FAILED ? (error ? error : ERROR_WRITE_FAULT) : ERROR_SUCCESS;
+    wcscpy_s(status->path, _countof(status->path), saved ? job->final : retained ? job->pending : book ? L"" : job->final);
+    const wchar_t *reason = job->destination_error
+        ? L"无法创建工作簿，请检查 recordings 文件夹的权限和磁盘空间。"
+        : close_failed ? L"工作簿封装失败，残留文件未完成，不能保证恢复。"
+        : complete && retained ? L"工作簿已完整封装，但正式命名失败；临时工作簿已保留，请复制到可写位置并改为 .xlsx 后打开。"
+        : overflow ? L"写入速度跟不上采集，已结束本次输出。"
+        : identity_changed ? L"设备身份改变，已结束本次输出。"
+        : !book && incomplete ? L"未收到足够帧，未生成完整 CSV；原有同名文件未被替换。"
+        : failed ? L"文件写入失败，请检查磁盘空间、权限或文件占用。"
+        : frames && !saved ? L"文件结算失败，请检查磁盘、目录权限或文件占用。"
+        : !frames ? L"录制已结束，未收到帧。" : L"输出完成。";
+    wcscpy_s(status->reason, _countof(status->reason), reason);
     if (saved) {
         const wchar_t *name = wcsrchr(job->final, L'\\');
         swprintf_s(status->detail, _countof(status->detail), L"%ls %u 帧 · %.118ls",
-                   overflow ? L"写入跟不上，已保存" : identity_changed ? L"设备身份改变，已保存" :
-                   status->state == OUTPUT_FAILED ? L"录制提前结束，已保存" : L"已保存",
+                   status->state == OUTPUT_FAILED ? L"录制失败，已保留完整文件" : L"已保存",
                    frames, name ? name + 1 : job->final);
+    } else if (retained) {
+        swprintf_s(status->detail, _countof(status->detail), L"%ls · 已写入 %u 帧；数据输出 → 状态详情查看路径。",
+                   complete ? L"正式命名失败，完整临时工作簿已保留" : L"工作簿未完成，残留文件已保留，不能保证恢复", frames);
     } else if (status->state == OUTPUT_FAILED) {
-        wcscpy_s(status->detail, _countof(status->detail), job->destination_error
-            ? L"无法写入程序旁的 recordings 文件夹，请将程序移到可写目录，或检查该文件夹是否被占用。" : overflow
-            ? L"写入跟不上 · 已保存 0 帧" : identity_changed ? L"设备身份改变 · 已保存 0 帧" : (!failed && incomplete)
-            ? L"未收到足够帧，未生成完整 CSV · 已保存 0 帧" : L"文件写入失败，请检查磁盘或文件占用 · 已保存 0 帧");
-        status->frames = 0;
+        swprintf_s(status->detail, _countof(status->detail), L"%.140ls · 已写入 %u 帧；无完整输出文件。", reason, frames);
     } else {
-        wcscpy_s(status->detail, _countof(status->detail), L"录制已结束，未收到帧。");
+        wcscpy_s(status->detail, _countof(status->detail), reason);
     }
     ReleaseSRWLockExclusive(&writer.lock);
 }
@@ -489,6 +521,7 @@ static void write_job(Job *job, bool book, const CameraView *frame)
     ReleaseSRWLockShared(&writer.lock);
     if (!active) return;
     bool success;
+    SetLastError(ERROR_SUCCESS);
     if (book) {
         SYSTEMTIME local;
         char stamp[40];
@@ -551,9 +584,17 @@ static DWORD WINAPI output_worker(void *unused)
                 live.cal = record.live_cal;
                 snapshot = true;
             }
+            if (snapshot) SetLastError(ERROR_SUCCESS);
             if (snapshot && !spectrum_write(writer.live_path, &live, -INFINITY, INFINITY)) {
                 AcquireSRWLockExclusive(&writer.lock);
                 ++writer.live_errors;
+                writer.live_failed = true;
+                writer.live_error = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
+                ReleaseSRWLockExclusive(&writer.lock);
+            } else if (snapshot) {
+                AcquireSRWLockExclusive(&writer.lock);
+                writer.live_failed = false;
+                writer.live_error = ERROR_SUCCESS;
                 ReleaseSRWLockExclusive(&writer.lock);
             }
             if (finish_book) finish_job(&writer.book, true, false);
@@ -567,9 +608,11 @@ static DWORD WINAPI output_worker(void *unused)
 bool output_open(bool live, const wchar_t *recording_root)
 {
     if (writer.event) return false;
-    writer.closing = writer.full_rate = writer.live_pending = writer.live_queued = false;
+    writer.closing = writer.full_rate = writer.live_pending = writer.live_queued = writer.live_failed = false;
     writer.session = writer.next_live = 0;
     writer.live_errors = writer.start = writer.count = 0;
+    writer.live_error = ERROR_SUCCESS;
+    writer.live_path[0] = 0;
     writer.book = (Job){0};
     writer.batch = (Job){0};
     writer.map = (Calibration){0};
@@ -585,7 +628,7 @@ bool output_open(bool live, const wchar_t *recording_root)
             writer.live = ensure_directory(folder);
         }
         if (writer.live) swprintf_s(writer.live_path, _countof(writer.live_path), L"%ls\\live.csv", folder);
-        else ++writer.live_errors;
+        else { ++writer.live_errors; writer.live_failed = true; writer.live_error = GetLastError(); }
     }
     writer.event = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!writer.event) return false;
@@ -616,11 +659,15 @@ void output_live_rate(bool every_frame)
 bool output_batch(const wchar_t *path, unsigned frames)
 {
     if (!frames || !path || !*path || wcslen(path) >= SPECTRUM_PATH - 64) return false;
+    wchar_t absolute[SPECTRUM_PATH];
+    DWORD length = GetFullPathNameW(path, _countof(absolute), absolute, NULL);
+    if (!length || length >= _countof(absolute) - 64) return false;
     AcquireSRWLockExclusive(&writer.lock);
     bool start = writer.event && !writer.closing && !status_active(&writer.batch);
     if (start) {
         writer.batch = (Job){ .cal = writer.map, .session = writer.session, .remaining = frames };
-        wcscpy_s(writer.batch.final, _countof(writer.batch.final), path);
+        wcscpy_s(writer.batch.final, _countof(writer.batch.final), absolute);
+        wcscpy_s(writer.batch.status.path, _countof(writer.batch.status.path), absolute);
         writer.batch.status.state = OUTPUT_ACTIVE;
     }
     ReleaseSRWLockExclusive(&writer.lock);
@@ -640,7 +687,9 @@ void output_stop(void)
 void output_snapshot(OutputView *view)
 {
     AcquireSRWLockShared(&writer.lock);
-    *view = (OutputView){writer.book.status, writer.batch.status, writer.live_errors};
+    *view = (OutputView){.book = writer.book.status, .batch = writer.batch.status,
+        .live_errors = writer.live_errors, .live_failed = writer.live_failed, .live_error = writer.live_error};
+    wcscpy_s(view->live_path, _countof(view->live_path), writer.live_path);
     ReleaseSRWLockShared(&writer.lock);
 }
 

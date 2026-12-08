@@ -729,6 +729,7 @@ static bool paint_chart(HWND window, HDC dc, RECT client, RECT graph, const Plot
 
 static void remember_paint(Plot *plot)
 {
+    ++plot->presentation_revision;
     const CameraView *frame = plot->camera;
     bool has_frame = frame && frame->frame_count;
     if (has_frame && (!plot->painted_frames || plot->painted_generation != frame->generation)) {

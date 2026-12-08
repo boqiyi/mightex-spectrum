@@ -155,7 +155,6 @@ SpectrumWorkbook *xlsx_open(const wchar_t *path, const Calibration *cal)
     }
     if (tmpfile_s(&book->details)) {
         fclose(book->zip);
-        DeleteFileW(path);
         free(book);
         return NULL;
     }
@@ -206,7 +205,6 @@ SpectrumWorkbook *xlsx_open(const wchar_t *path, const Calibration *cal)
     if (book->failed) {
         fclose(book->details);
         fclose(book->zip);
-        DeleteFileW(path);
         free(book);
         return NULL;
     }

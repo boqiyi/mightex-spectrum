@@ -23,7 +23,7 @@ typedef struct {
     Calibration *presented_calibration;
     /* Timestamp of the last new trace paint, latency from camera publish, and inter-paint interval. */
     ULONGLONG painted_frame_tick_ms, paint_delay_ms, painted_interval_ms;
-    uint64_t painted_generation, painted_frames;
+    uint64_t painted_generation, painted_frames, presentation_revision;
     bool wavelength;
     double target_wavelength;
     int fixed_ceiling;  /* Zero selects automatic scaling. */

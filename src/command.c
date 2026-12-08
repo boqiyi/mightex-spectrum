@@ -61,7 +61,10 @@ bool command_calibration(Calibration *out, const wchar_t *model, const wchar_t *
         return true;
     }
     calibration_preset(out, model, serial);
-    calibration_profile_load(out, model, serial);
+    if (calibration_profile_load(out, model, serial) == PROFILE_INVALID) {
+        *out = (Calibration){0};
+        return false;
+    }
     return true;
 }
 

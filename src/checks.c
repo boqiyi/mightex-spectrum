@@ -241,8 +241,10 @@ static int check_mercury_average(void)
         CHECK(analysis_hg_add_frame(&average, &frame) == HG_FRAME_ACCEPTED && average.count == n + 1);
     }
     analysis_hg_mean(&average, mean);
-    CHECK(mean[0] == 105 && mean[1] == 0 && mean[CCD_POINTS - 1] == 65534);
-    CHECK(frame.samples[0] == 109);
+    CHECK(mean[0] == 150 && mean[1] == 0 && mean[CCD_POINTS - 1] == 65534);
+    CHECK(frame.samples[0] == 199);
+    ++frame.generation;
+    CHECK(analysis_hg_add_frame(&average, &frame) == HG_FRAME_IGNORED && average.count == 100);
     return 0;
 }
 
@@ -309,7 +311,7 @@ static int check_output_sessions(const wchar_t *directory, const wchar_t *path, 
     inject_frame(&frame, 42, 1, 1);
     output_camera_session(42, false, false);
     inject_frame(&frame, 42, 2, 902);
-    CHECK(wait_output(false, OUTPUT_FAILED, 0));
+    CHECK(wait_output(false, OUTPUT_FAILED, 1));
     CHECK(_wfopen_s(&file, path, L"rb") == 0);
     CHECK(fgets(line, sizeof(line), file) && !strcmp(line, sentinel));
     CHECK(fgetc(file) == EOF && fclose(file) == 0);

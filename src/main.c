@@ -62,7 +62,7 @@ typedef struct {
     LayoutDrag drag;
     RECT body;
     int left_scroll, wheel_delta, hg_wheel_delta;
-    int left_content, left_hg_height, left_cal_height;
+    int left_content, left_hg_height, left_cal_height, left_frame_height;
     bool left_preview;
     HWND last_focus;
     CameraView view;
@@ -78,6 +78,7 @@ typedef struct {
     CameraDevices device_list;
     Spectrum reference;
     OutputView output_view;
+    OutputStatus single_output;
     Plot plot;
     CursorSet cursors;
     CursorId synced_cursor;
@@ -104,6 +105,10 @@ static void refresh_measurements(void);
 static void refresh_diagnostics(void);
 static INT_PTR CALLBACK theme_dialog_colors(UINT message, WPARAM wp, LPARAM lp);
 static void redraw_cursors(void);
+static bool presented_frame(void);
+static bool presented_calibrated(void);
+static Spectrum spectrum_snapshot(void);
+static void show_output_details(void);
 
 static UINT window_dpi(void)
 {
@@ -273,17 +278,20 @@ static void layout_left(bool force)
     int width_px = layout_dip_to_px(w, dpi);
     int status_height = wrapped_label_height(dc, app.hg_status, width_px, dpi);
     int cal_height = wrapped_label_height(dc, app.cal_text, width_px, dpi);
+    int frame_height = max(105, wrapped_label_height(dc, app.frame_text, width_px, dpi));
     if (previous_font) SelectObject(dc, previous_font);
     ReleaseDC(app.left_panel, dc);
 
     bool preview = app.hg_state == HG_PREVIEW;
     if (!force && status_height == app.left_hg_height && cal_height == app.left_cal_height &&
-        preview == app.left_preview) return;
+        frame_height == app.left_frame_height && preview == app.left_preview) return;
     app.left_hg_height = status_height;
     app.left_cal_height = cal_height;
+    app.left_frame_height = frame_height;
     app.left_preview = preview;
 
-    const int status_y = 550;
+    const int frame_extra = frame_height - 105;
+    const int status_y = 550 + frame_extra;
     int preview_y = status_y + status_height + 4;
     int apply_y = preview_y + 144;
     int cal_y = preview ? apply_y + 39 : preview_y + 4;
@@ -310,10 +318,10 @@ static void layout_left(bool force)
     move(app.frame_title, origin, 24, 314, w - 24, 21);
     move(app.threshold_label, origin, 0, 342, w - 72, 23);
     move(app.threshold, origin, w - 67, 339, 67, 26);
-    move(app.frame_text, origin, 0, 372, w, 105);
-    move(app.resolving, origin, 0, 483, w, 27);
-    move(app.hg_calibrate, origin, 0, 516, half, 29);
-    move(app.hg_cancel, origin, half + 8, 516, w - half - 8, 29);
+    move(app.frame_text, origin, 0, 372, w, frame_height);
+    move(app.resolving, origin, 0, 483 + frame_extra, w, 27);
+    move(app.hg_calibrate, origin, 0, 516 + frame_extra, half, 29);
+    move(app.hg_cancel, origin, half + 8, 516 + frame_extra, w - half - 8, 29);
     move(app.hg_status, origin, 0, status_y, w, status_height);
     if (preview) {
         move(app.hg_details, origin, 0, preview_y, w, 143);
@@ -619,7 +627,14 @@ static bool presented_frame(void)
 {
     const CameraView *frame = &app.presented.frame;
     return connected() && frame->frame_count && app.view.frame_count && frame->generation > app.cleared_generation &&
+           frame->connection_epoch == app.view.connection_epoch &&
            !_wcsicmp(frame->model, app.view.model) && !_wcsicmp(frame->serial, app.view.serial);
+}
+
+static bool presented_calibrated(void)
+{
+    return presented_frame() && !app.profile_invalid &&
+           calibration_matches(&app.presented.cal, app.presented.frame.model, app.presented.frame.serial);
 }
 
 static const Cursor *selected_cursor(void)
@@ -632,9 +647,9 @@ static bool available(int id)
     CameraState state = app.view.state;
     bool identified = connected();
     bool frozen = output_busy(app.output_view.book.state) || output_busy(app.output_view.batch.state);
-    bool frame = app.view.frame_count != 0;
+    bool frame = presented_frame();
     switch (id) {
-    case ID_HELP: case ID_ABOUT: case ID_EXIT: return true;
+    case ID_HELP: case ID_ABOUT: case ID_EXIT: case ID_OUTPUT: case ID_OUTPUT_STATUS: return true;
     case ID_CONNECT: return !app.capture_request && state != CAM_SEARCHING && !active_capture();
     case ID_DEVICE:
         return !app.capture_request && state != CAM_SEARCHING && !active_capture() && !frozen &&
@@ -662,7 +677,7 @@ static bool available(int id)
     case ID_IMPORT: return !frozen;
     case ID_COPY: case ID_EXPORT: case ID_REFERENCE: case ID_DATA:
     case ID_ZOOM_IN: case ID_ZOOM_OUT: case ID_RESET: return frame;
-    case ID_RANGE_EXPORT: case ID_RANGE_COPY: return frame && matching_cal();
+    case ID_RANGE_EXPORT: case ID_RANGE_COPY: return presented_calibrated();
     case ID_EXPORT_XLSX: return presented_frame();
     case ID_COMPARE: return frame && app.reference.frame.frame_count;
     case ID_RESIDUAL: return matching_cal() && app.cal.count;
@@ -725,23 +740,38 @@ static void update_controls(void)
     for (int i = 0; i < _countof(app.optical); ++i) button_state(app.optical[i], connected());
 }
 
+static const wchar_t *persistent_fault(void)
+{
+    if (app.profile_invalid) return L"本地标定无法读取：已停用波长，请重新导入、校准或选择有效预设。";
+    if (app.output_view.book.state == OUTPUT_FAILED) return app.output_view.book.detail;
+    if (app.output_view.batch.state == OUTPUT_FAILED) return app.output_view.batch.detail;
+    if (app.output_view.live_failed) return L"实时 CSV 输出失败，请检查文件占用、磁盘和权限。数据输出 → 状态详情。";
+    if (app.single_output.state == OUTPUT_FAILED) return app.single_output.detail;
+    return NULL;
+}
+
 static void refresh_status(void)
 {
-    wchar_t text[378];
-    const wchar_t *state = state_label();
-    if (app.output_view.book.state == OUTPUT_ACTIVE && active_capture()) state = L"采集 · 录制中";
-    else if (app.output_view.book.state == OUTPUT_FINISHING) state = L"录制结算中";
-    set_text(app.state_text, state);
-    if (app.toast_end) {
-        set_text(app.status, app.toast);
-        return;
+    wchar_t text[512];
+    const wchar_t *state = state_label(), *record = L"";
+    switch (app.output_view.book.state) {
+    case OUTPUT_ACTIVE: record = L" · Excel 录制中"; break;
+    case OUTPUT_FINISHING: record = L" · Excel 结算中"; break;
+    case OUTPUT_FAILED: record = L" · Excel 录制失败"; break;
+    default: break;
     }
-    const wchar_t *detail = app.view.detail[0] ? app.view.detail : state;
-    if (app.output_view.book.state == OUTPUT_ACTIVE)
-        swprintf_s(text, _countof(text), L"%ls   |   记录 Excel", detail);
-    else
-        wcscpy_s(text, _countof(text), detail);
-    set_text(app.status, text);
+    swprintf_s(text, _countof(text), L"%ls%ls", state, record);
+    set_text(app.state_text, text);
+    const wchar_t *fault = persistent_fault();
+    if (fault) {
+        swprintf_s(text, _countof(text), L"%ls%ls | %ls", state, record, fault);
+        set_text(app.status, text);
+    } else if (app.toast_end) {
+        set_text(app.status, app.toast);
+    } else {
+        swprintf_s(text, _countof(text), L"%ls%ls", app.view.detail[0] ? app.view.detail : state, record);
+        set_text(app.status, text);
+    }
 }
 
 static void refresh_diagnostics(void)
@@ -822,7 +852,7 @@ static void refresh_measurements(void)
 
     const CameraView *frame = &app.presented.frame;
     RealtimeReading reading;
-    analysis_measure(frame->samples, presented_frame(), &app.cal, matching_cal(),
+    analysis_measure(frame->samples, presented_frame(), &app.presented.cal, presented_calibrated(),
                      app.settings.light_threshold, &reading);
     if (app.illuminated != reading.illuminated) {
         app.illuminated = reading.illuminated;
@@ -848,7 +878,7 @@ static void refresh_measurements(void)
     } else {
         wcscpy_s(text, _countof(text), L"等待有效帧\n峰值 —\n峰值波长 —\n半高全宽 —");
     }
-    set_text(app.frame_text, text);
+    set_left_text(app.frame_text, text);
     if (reading.has_resolving_power && !saturated) {
         swprintf_s(text, _countof(text), L"R = %.6g", reading.resolving_power_r);
     } else {
@@ -913,10 +943,17 @@ static void apply_theme(void)
 static void update_plot(void)
 {
     InvalidateRect(app.chart, NULL, FALSE);
-    if (app.data_open && app.view.frame_count) {
+}
+
+static void redraw_table(void)
+{
+    int rows = presented_frame() ? CCD_POINTS : 0;
+    if (ListView_GetItemCount(app.table) != rows)
+        ListView_SetItemCountEx(app.table, rows, LVSICF_NOSCROLL);
+    if (app.data_open && rows) {
         int first = ListView_GetTopIndex(app.table);
         int last = first + ListView_GetCountPerPage(app.table);
-        ListView_RedrawItems(app.table, first, min(last, CCD_POINTS - 1));
+        ListView_RedrawItems(app.table, first, min(last, rows - 1));
     }
 }
 
@@ -926,7 +963,7 @@ static void redraw_cursors(void)
     const Cursor *selected = selected_cursor();
     if (selected) {
         wchar_t wavelength[40] = L"—";
-        if (matching_cal()) swprintf_s(wavelength, _countof(wavelength), L"%.7g nm", app.cal.nm[selected->pixel]);
+        if (presented_calibrated()) swprintf_s(wavelength, _countof(wavelength), L"%.7g nm", app.presented.cal.nm[selected->pixel]);
         swprintf_s(text, _countof(text), L"%ls  ·  吸附 %+.3f px", wavelength, selected->snap_error);
     } else wcscpy_s(text, _countof(text), L"未选择游标");
     set_text(app.cursor_snap, text);
@@ -935,11 +972,11 @@ static void redraw_cursors(void)
     cursor_set_role_pixels(&app.cursors, ab);
     if (ab[0] >= 0 && ab[1] >= 0) {
         swprintf_s(pixels, _countof(pixels), L"Δ像素 %d", ab[1] - ab[0]);
-        if (app.view.frame_count)
+        if (presented_frame())
             swprintf_s(counts, _countof(counts), L"Δ强度 %d",
-                       (int)app.view.samples[ab[1]] - (int)app.view.samples[ab[0]]);
-        if (matching_cal())
-            swprintf_s(wave, _countof(wave), L"Δλ %.*f nm", app.precision_digits, app.cal.nm[ab[1]] - app.cal.nm[ab[0]]);
+                       (int)app.presented.frame.samples[ab[1]] - (int)app.presented.frame.samples[ab[0]]);
+        if (presented_calibrated())
+            swprintf_s(wave, _countof(wave), L"Δλ %.*f nm", app.precision_digits, app.presented.cal.nm[ab[1]] - app.presented.cal.nm[ab[0]]);
     }
     swprintf_s(text, _countof(text), L"B − A\n%ls  ·  %ls\n%ls", pixels, counts, wave);
     set_text(app.cursor_delta, text);
@@ -1025,14 +1062,15 @@ static bool commit_calibration(const Calibration *candidate, const wchar_t **err
 static void restore_calibration(void)
 {
     app.cal = (Calibration){0};
-    app.profile_invalid = false;
     if (model_name()[0] && serial_number()[0]) {
+        app.profile_invalid = false;
         calibration_preset(&app.cal, model_name(), serial_number());
         {
             ProfileStatus status = calibration_profile_load(&app.cal, model_name(), serial_number());
             if (status == PROFILE_INVALID) {
+                app.cal = (Calibration){0};
                 app.profile_invalid = true;
-                show_status(L"当前相机的本地标定记录无法读取。");
+                show_status(L"本地标定无法读取：已切换像素轴，原始强度可继续采集。");
             }
         }
         if (app.has_startup_cal) {
@@ -1095,7 +1133,7 @@ static void poll_output(void)
         if (next.batch.state == OUTPUT_FAILED && !failed) failed = &next.batch;
         else if (next.batch.state == OUTPUT_DONE) show_status(next.batch.detail);
     }
-    if (next.live_errors > app.output_view.live_errors && !app.output_view.live_errors && !failed) {
+    if (next.live_failed && !app.output_view.live_failed && !failed) {
         const wchar_t *message = L"实时 CSV 写入跟不上或文件被占用，请关闭占用程序或切回每秒更新。";
         show_status(message);
         notify_fault(message);
@@ -1188,8 +1226,7 @@ static void read_camera(bool acknowledged)
             preview_exposure(app.startup_exposure);
         }
     }
-    if (had_data != (app.view.frame_count != 0))
-        ListView_SetItemCount(app.table, app.view.frame_count ? CCD_POINTS : 0);
+    if (!next.frame_count || reset_device || !connected_view(&next)) redraw_table();
     if (identity_changed || (!next.frame_count && had_data)) refresh_measurements();
     if (state_changed) InvalidateRect(app.left_panel, NULL, FALSE);
     if (frame_changed) try_hg_frame();
@@ -1315,9 +1352,10 @@ static void calibration_dialog(bool save)
     }
 }
 
-static void copy_table(double low, double high)
+static void copy_table(const Spectrum *spectrum, double low, double high)
 {
-    if (!app.view.frame_count) return;
+    if (!spectrum->frame.frame_count) return;
+    bool calibrated = calibration_matches(&spectrum->cal, spectrum->frame.model, spectrum->frame.serial);
     size_t size = 80 + CCD_POINTS * 50;
     HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size * sizeof(wchar_t));
     if (!memory) return;
@@ -1327,12 +1365,12 @@ static void copy_table(double low, double high)
     size_t used = (size_t)written;
     unsigned rows = 0;
     for (int i = 0; i < CCD_POINTS; ++i) {
-        if (matching_cal() && (app.cal.nm[i] < low || app.cal.nm[i] > high)) continue;
+        if (calibrated && (spectrum->cal.nm[i] < low || spectrum->cal.nm[i] > high)) continue;
         ++rows;
         wchar_t nm[36] = L"";
-        if (matching_cal()) swprintf_s(nm, _countof(nm), L"%.10g", app.cal.nm[i]);
+        if (calibrated) swprintf_s(nm, _countof(nm), L"%.10g", spectrum->cal.nm[i]);
         written = swprintf_s(data + used, size - used, L"%d\t%ls\t%u\r\n", i + 1, nm,
-                             (unsigned)app.view.samples[i]);
+                             (unsigned)spectrum->frame.samples[i]);
         if (written < 0) break;
         used += (size_t)written;
     }
@@ -1578,16 +1616,111 @@ static bool csv_path(wchar_t path[SPECTRUM_PATH], const wchar_t *name, bool save
 
 static Spectrum spectrum_snapshot(void)
 {
-    Spectrum spectrum = { .cal = app.cal };
-    camera_snapshot(&spectrum.frame);
-    if (!calibration_matches(&spectrum.cal, spectrum.frame.model, spectrum.frame.serial))
-        spectrum.cal.valid = false;
+    Spectrum spectrum = presented_frame() ? app.presented : (Spectrum){0};
+    if (!presented_calibrated()) spectrum.cal.valid = false;
     return spectrum;
+}
+
+static void report_output(bool success, const wchar_t *message, const wchar_t *path, unsigned frames)
+{
+    DWORD error = success ? ERROR_SUCCESS : GetLastError();
+    app.single_output = (OutputStatus){.error = error ? error : (success ? ERROR_SUCCESS : ERROR_WRITE_FAULT), .state = success ? OUTPUT_DONE : OUTPUT_FAILED,
+        .frames = success ? frames : 0, .saved_frames = success ? frames : 0, .file_complete = success};
+    wcscpy_s(app.single_output.path, _countof(app.single_output.path), path);
+    wcscpy_s(app.single_output.reason, _countof(app.single_output.reason), message);
+    wcscpy_s(app.single_output.detail, _countof(app.single_output.detail), message);
+    show_status(message);
+}
+
+static const wchar_t *output_state_name(OutputState state)
+{
+    switch (state) {
+    case OUTPUT_ACTIVE: return L"写入中";
+    case OUTPUT_FINISHING: return L"结算中";
+    case OUTPUT_DONE: return L"已结束";
+    case OUTPUT_FAILED: return L"失败";
+    default: return L"未开始";
+    }
+}
+
+static void output_details_text(wchar_t *text, size_t capacity)
+{
+    poll_output();
+    swprintf_s(text, capacity, L"采集：%ls\r\n设备：%ls / %ls\r\n"
+               L"标定：%ls\r\n\r\n", state_label(), model_name(), serial_number(),
+               app.profile_invalid ? L"本地记录损坏或不可读；已停用波长。请导入、校准或明确选择有效预设。" :
+               matching_cal() ? L"当前设备标定有效" : L"未标定；仅像素及原始强度");
+    const OutputStatus *jobs[] = {&app.output_view.book, &app.output_view.batch, &app.single_output};
+    const wchar_t *names[] = {L"Excel 录制", L"限帧 CSV", L"单帧/分析导出"};
+    for (int i = 0; i < _countof(jobs); ++i) {
+        const OutputStatus *job = jobs[i];
+        wchar_t section[SPECTRUM_PATH + 1000];
+        swprintf_s(section, _countof(section),
+            L"%ls：%ls\r\n已写入帧数：%u；完整文件帧数：%u\r\n文件：%ls\r\n"
+            L"路径：%ls\r\n原因：%ls\r\n系统错误码：%lu\r\n\r\n",
+            names[i], output_state_name(job->state), job->frames, job->saved_frames,
+            job->file_complete ? L"已完整封装" : L"未完成或无完整文件",
+            job->path[0] ? job->path : L"—", job->reason[0] ? job->reason : L"—", job->error);
+        wcscat_s(text, capacity, section);
+    }
+    wchar_t live[SPECTRUM_PATH + 180];
+    swprintf_s(live, _countof(live), L"实时 CSV：%ls\r\n失败次数：%u\r\n系统错误码：%lu\r\n路径：%ls\r\n",
+        app.output_view.live_failed ? L"失败；请检查文件占用、磁盘和权限" : L"无未解决故障",
+        app.output_view.live_errors, app.output_view.live_error,
+        app.output_view.live_path[0] ? app.output_view.live_path : L"—");
+    wcscat_s(text, capacity, live);
+}
+
+static bool copy_output_details(HWND owner, const wchar_t *text)
+{
+    size_t bytes = (wcslen(text) + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory) return false;
+    void *destination = GlobalLock(memory);
+    if (!destination) { GlobalFree(memory); return false; }
+    memcpy(destination, text, bytes);
+    GlobalUnlock(memory);
+    bool copied = false;
+    if (OpenClipboard(owner)) {
+        copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+        CloseClipboard();
+    }
+    if (!copied) GlobalFree(memory);
+    return copied;
+}
+
+static INT_PTR CALLBACK output_details_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp)
+{
+    (void)lp;
+    INT_PTR themed = theme_dialog_colors(message, wp, lp);
+    if (themed) return themed;
+    if (message == WM_INITDIALOG) theme_apply_dialog(dialog, &app.theme);
+    if (message == WM_INITDIALOG || (message == WM_COMMAND && LOWORD(wp) == IDC_STATUS_REFRESH)) {
+        wchar_t text[9000];
+        output_details_text(text, _countof(text));
+        SetDlgItemTextW(dialog, IDC_STATUS_TEXT, text);
+        return TRUE;
+    }
+    if (message == WM_COMMAND) {
+        if (LOWORD(wp) == IDC_STATUS_COPY) {
+            wchar_t text[9000];
+            GetDlgItemTextW(dialog, IDC_STATUS_TEXT, text, _countof(text));
+            if (!copy_output_details(dialog, text))
+                MessageBoxW(dialog, L"无法复制详情，请稍后重试。", L"状态详情", MB_OK | MB_ICONWARNING);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) { EndDialog(dialog, IDOK); return TRUE; }
+    }
+    return FALSE;
+}
+
+static void show_output_details(void)
+{
+    DialogBoxParamW(app.instance, MAKEINTRESOURCEW(IDD_OUTPUT_STATUS), app.window, output_details_proc, 0);
 }
 
 static bool choose_range(double *low, double *high)
 {
-    if (!matching_cal()) { show_status(L"按波长筛选需要当前设备的标定。"); return false; }
     OutputInput input = {L"输入波长范围 (nm)", L"500, 600", L"用英文逗号分隔下限和上限，包含端点。"};
     if (DialogBoxParamW(app.instance, MAKEINTRESOURCEW(IDD_OUTPUT_OPTIONS), app.window, input_proc, (LPARAM)&input) != IDOK) return false;
     wchar_t *comma = wcschr(input.value, L',');
@@ -1601,24 +1734,32 @@ static bool choose_range(double *low, double *high)
 
 static void export_data(int id)
 {
+    /* Freeze all inputs before any dialog starts its nested message loop. */
+    const Spectrum spectrum = spectrum_snapshot();
+    const Spectrum reference = app.reference;
+    const Calibration residual_cal = app.cal;
     uint64_t epoch = app.view.connection_epoch;
     wchar_t path[SPECTRUM_PATH];
     const wchar_t *name = L"光谱.csv";
     double low = -INFINITY, high = INFINITY;
-    if ((id == ID_RANGE_COPY || id == ID_RANGE_EXPORT) && !choose_range(&low, &high)) return;
+    if (id == ID_RANGE_COPY || id == ID_RANGE_EXPORT) {
+        if (!spectrum.cal.valid) { show_status(L"按波长筛选需要显示帧的有效标定。"); return; }
+        if (!choose_range(&low, &high)) return;
+    }
     if (id == ID_RANGE_COPY) {
         if (!same_connection(epoch)) return;
-        if (matching_cal()) copy_table(low, high);
-        else show_status(L"相机或标定已经变化，请重选波长范围。");
+        copy_table(&spectrum, low, high);
         return;
     }
     if (id == ID_RESIDUAL) {
-        if (!matching_cal() || !app.cal.count) { show_status(L"当前标定没有参考点。"); return; }
+        if (!residual_cal.valid || !residual_cal.count) { show_status(L"当前标定没有参考点。"); return; }
         if (csv_path(path, L"波长校准误差.csv", true) && same_connection(epoch))
-            show_status(spectrum_residuals(path, &app.cal) ? L"已导出波长校准误差。" : L"无法写入校准误差 CSV。");
+        {
+            bool success = spectrum_residuals(path, &residual_cal);
+            report_output(success, success ? L"已导出波长校准误差。" : L"无法写入校准误差 CSV。", path, 0);
+        }
         return;
     }
-    Spectrum spectrum = spectrum_snapshot();
     if (!spectrum.frame.frame_count) { show_status(L"当前没有可导出的光谱帧。"); return; }
     if (id == ID_REFERENCE) {
         app.reference = spectrum;
@@ -1626,28 +1767,32 @@ static void export_data(int id)
         return;
     }
     if (id == ID_COMPARE) {
-        if (!app.reference.frame.frame_count) { show_status(L"请先选择强度对比基线。"); return; }
+        if (!reference.frame.frame_count) { show_status(L"请先选择强度对比基线。"); return; }
         if (!csv_path(path, L"光谱强度对比.csv", true) || !same_connection(epoch)) return;
         unsigned rows;
-        if (!spectrum_compare(path, &spectrum, &app.reference, &rows)) {
-            show_status(L"对比导出失败。请检查数据来源、重叠波长、设备或保存位置。");
+        if (!spectrum_compare(path, &spectrum, &reference, &rows)) {
+            report_output(false, L"对比导出失败。请检查数据来源、重叠波长、设备或保存位置。", path, 0);
         } else {
-            bool different = spectrum.frame.frame_exposure_us != app.reference.frame.frame_exposure_us;
-            show_status(different ? L"已导出强度对比。两份光谱的实际曝光不同。" : L"已导出光谱强度对比。");
+            bool different = spectrum.frame.frame_exposure_us != reference.frame.frame_exposure_us;
+            report_output(true, different ? L"已导出强度对比。两份光谱的实际曝光不同。" : L"已导出光谱强度对比。", path, 1);
         }
         return;
     }
     if (id == ID_RANGE_EXPORT) name = L"指定波长范围.csv";
     if (id == ID_RANGE_EXPORT && !spectrum.cal.valid) { show_status(L"相机或标定已经变化，请重选波长范围。"); return; }
     if (csv_path(path, name, true) && same_connection(epoch))
-        show_status(spectrum_write(path, &spectrum, low, high) ? L"已导出光谱 CSV。" : L"无法导出 CSV，请检查范围或保存位置。");
+    {
+        bool success = spectrum_write(path, &spectrum, low, high);
+        report_output(success, success ? L"已导出光谱 CSV。" : L"无法导出 CSV，请检查范围或保存位置。", path, 1);
+    }
 }
 
 
 static void export_xlsx(void)
 {
     /* A modal dialog runs a nested message loop. Freeze the last successful paint first. */
-    const Spectrum spectrum = app.presented;
+    const Spectrum spectrum = spectrum_snapshot();
+    if (!spectrum.frame.frame_count) return;
     uint64_t epoch = app.view.connection_epoch;
     wchar_t path[SPECTRUM_PATH] = L"光谱.xlsx";
     OPENFILENAMEW file = {
@@ -1666,15 +1811,15 @@ static void export_xlsx(void)
     if (!spectrum_write_xlsx(path, &spectrum)) {
         DWORD error = GetLastError();
         if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION)
-            show_status(L"Excel 文件正在使用，请关闭该文件后重试。");
+            report_output(false, L"Excel 文件正在使用，请关闭该文件后重试。", path, 0);
         else
-            show_status(L"无法保存 Excel。请检查保存位置、写入权限，或关闭占用该文件的程序。");
+            report_output(false, L"无法保存 Excel。请检查保存位置、写入权限，或关闭占用该文件的程序。", path, 0);
         return;
     }
     wchar_t status[100];
     swprintf_s(status, _countof(status), L"已保存显示帧 #%llu 到 Excel。",
                (unsigned long long)spectrum.frame.frame_count);
-    show_status(status);
+    report_output(true, status, path, 1);
 }
 
 static void start_batch(void)
@@ -1800,6 +1945,7 @@ static void popup(HWND anchor, int group)
         AppendMenuW(menu, MF_STRING, ID_RANGE_EXPORT, L"按波长范围导出 CSV…");
         AppendMenuW(menu, MF_STRING, ID_RANGE_COPY, L"按波长范围复制…");
         AppendMenuW(menu, MF_STRING, ID_BATCH, L"指定帧数采集…");
+        AppendMenuW(menu, MF_STRING, ID_OUTPUT_STATUS, L"状态详情…");
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
         AppendMenuW(menu, MF_STRING, ID_COMPARE_MODE, L"光谱强度对比模式");
         if (app.compare_intensity) {
@@ -2053,6 +2199,7 @@ static bool action(int id)
     switch (id) {
     case ID_QUICK: popup(app.quick, id); return true;
     case ID_OUTPUT: popup(app.output, id); return true;
+    case ID_OUTPUT_STATUS: show_output_details(); return true;
     case ID_START_MENU: popup(app.start_menu, id); return true;
     case ID_PRESET: case ID_LAST_IMPORT: case ID_HISTORY:
         quick_calibration(id); return true;
@@ -2151,7 +2298,11 @@ static bool action(int id)
         set_text(app.data, app.data_open ? L"收起数组" : L"光谱数组");
         layout();
         break;
-    case ID_COPY: copy_table(-INFINITY, INFINITY); return true;
+    case ID_COPY: {
+        const Spectrum spectrum = spectrum_snapshot();
+        copy_table(&spectrum, -INFINITY, INFINITY);
+        return true;
+    }
     case ID_IMPORT: case ID_SAVE: calibration_dialog(id == ID_SAVE); return true;
     case ID_CALIBRATE: {
         int pixels[2];
@@ -2352,12 +2503,15 @@ static LRESULT CALLBACK chart_proc(HWND window, UINT message, WPARAM wp, LPARAM 
     }
     if (message == WM_CTLCOLOREDIT)
         return (LRESULT)theme_control_brush(&app.theme, &app.brushes, message, (HDC)wp, (HWND)lp, true);
-    uint64_t previous = app.plot.painted_frames;
+    uint64_t previous = app.plot.presentation_revision;
+    bool had_frame = presented_frame();
     LRESULT result = DefSubclassProc(window, message, wp, lp);
-    if (message == WM_PAINT && previous != app.plot.painted_frames) {
+    if (message == WM_PAINT && previous != app.plot.presentation_revision) {
         refresh_measurements();
         refresh_diagnostics();
-        button_state(app.export_xlsx, available(ID_EXPORT_XLSX));
+        redraw_cursors();
+        redraw_table();
+        if (had_frame != presented_frame()) update_controls();
     }
     return result;
 }
@@ -2512,9 +2666,11 @@ static LRESULT app_colors(UINT message, HDC dc, HWND control_window, bool panel)
     if (message == WM_CTLCOLORSTATIC && !app.theme.high_contrast) {
         if (control_window == app.state_text) {
             COLORREF color = active_capture() || ready_to_start() ? app.theme.success : app.theme.muted_text;
-            if (app.view.state == CAM_ERROR || app.view.state == CAM_OFFLINE) color = app.theme.danger;
+            if (app.view.state == CAM_ERROR || app.view.state == CAM_OFFLINE || persistent_fault()) color = app.theme.danger;
             else if (app.view.state == CAM_WAITING) color = app.theme.warning;
             SetTextColor(dc, color);
+        } else if (control_window == app.status && persistent_fault()) {
+            SetTextColor(dc, app.theme.danger);
         } else if (control_window == app.resolving) {
             SetTextColor(dc, app.theme.accent);
             SetBkColor(dc, app.theme.indicator_bg);
@@ -2604,13 +2760,13 @@ static void list_display(const NMHDR *notice, LVITEMW *item)
         else if (item->iSubItem == 1) wcsncpy_s(item->pszText, item->cchTextMax,
             cursor->role == CURSOR_ROLE_A ? L"A" : cursor->role == CURSOR_ROLE_B ? L"B" : L"—", _TRUNCATE);
         else if (item->iSubItem == 2) swprintf_s(item->pszText, item->cchTextMax, L"%d", cursor->pixel + 1);
-        else if (app.view.frame_count) swprintf_s(item->pszText, item->cchTextMax, L"%u",
-            (unsigned)app.view.samples[cursor->pixel]);
+        else if (presented_frame()) swprintf_s(item->pszText, item->cchTextMax, L"%u",
+            (unsigned)app.presented.frame.samples[cursor->pixel]);
         else wcsncpy_s(item->pszText, item->cchTextMax, L"—", _TRUNCATE);
-    } else if (row < CCD_POINTS) {
+    } else if (row < CCD_POINTS && presented_frame()) {
         if (item->iSubItem == 0) swprintf_s(item->pszText, item->cchTextMax, L"%d", row + 1);
-        else if (item->iSubItem == 2) swprintf_s(item->pszText, item->cchTextMax, L"%u", (unsigned)app.view.samples[row]);
-        else if (matching_cal()) swprintf_s(item->pszText, item->cchTextMax, L"%.9g", app.cal.nm[row]);
+        else if (item->iSubItem == 2) swprintf_s(item->pszText, item->cchTextMax, L"%u", (unsigned)app.presented.frame.samples[row]);
+        else if (presented_calibrated()) swprintf_s(item->pszText, item->cchTextMax, L"%.9g", app.presented.cal.nm[row]);
         else item->pszText[0] = 0;
     }
 }

@@ -7,7 +7,7 @@ enum {
     ANALYSIS_DEFAULT_THRESHOLD = 350,
     ANALYSIS_MAX_PEAKS = 24,
     HG_STANDARD_COUNT = 6,
-    HG_AVERAGE_FRAMES = 10
+    HG_AVERAGE_FRAMES = 100
 };
 
 /* Standard mercury lamp emission wavelengths matching the LabVIEW reference table. */
