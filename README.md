@@ -4,7 +4,7 @@
 
 ## 安装与采集
 
-1. 使用本次本地构建的 `dist\光谱仪采集.exe`，项目目录需可写。[原发布页](https://github.com/boqiyi/mightex-spectrum/releases/latest) 上的采集版不包含这次本地新增的模型功能。
+1. 从[最新发布页](https://github.com/boqiyi/mightex-spectrum/releases/latest)下载 Windows x64 ZIP，完整解压后运行 `dist\光谱仪采集.exe`，解压目录需可写。v1.3.0 包含离线模型训练和浓度预测功能；不要只复制 EXE。
 2. 从 Mightex 官网下载相机软件包。按 [安装与使用说明](docs/安装与使用说明.md#在-windows-11-安装驱动) 安装 x64 驱动，将包内 `SDK/Lib/x64` 的 `CCD_USBCamera_SDK.dll` 和 `LinearCameraUsbLib.dll` 复制到 EXE 同目录。
 3. 连接相机，打开程序并等待设备就绪。设置曝光后点击 **开始采集**。如需连续保存，选择 **开始并记录 Excel**。停止后，程序在 EXE 旁的 `recordings` 子目录结算工作簿。
 
@@ -30,7 +30,7 @@
 
 ### 本机计算环境与离线自检
 
-本机已配置 Windows x64 Python 3.11。程序从注册表定位解释器，以隔离模式 `-I` 启动，因此依赖需要安装在该解释器可访问的主环境，不能只装到用户目录或另一个虚拟环境。已验证的版本见 [依赖清单](modeling/requirements.txt)。Python 缺失或计算失败时可关闭模型窗口，继续使用原有采集功能。
+模型功能需要另行安装 Windows x64 Python 3.11 和依赖。在解压目录运行 `py -3.11 -m pip install -r modeling/requirements.txt`。程序从注册表定位解释器，以隔离模式 `-I` 启动，因此依赖需要安装在该解释器可访问的主环境，不能只装到用户目录或另一个虚拟环境。已验证的版本见 [依赖清单](modeling/requirements.txt)。Python 缺失或计算失败时可关闭模型窗口，继续使用原有采集功能。
 
 在项目根目录用 PowerShell 运行以下命令。第一条测试模型引擎；第二条构建并运行原三组自检及新增的 Windows 窗口与后台进程联调，成功后更新 `dist`。模拟数据只用于检查软件，不代表真实预测精度。
 
