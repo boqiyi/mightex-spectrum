@@ -3,6 +3,7 @@
 #include "resource.h"
 #include "command.h"
 #include "notify.h"
+#include "model_job.h"
 #include "settings.h"
 #include "theme.h"
 #include "analysis.h"
@@ -37,7 +38,7 @@ typedef struct {
     HINSTANCE instance;
     HWND window, chart, left_panel;
     HWND connect, start, start_menu, stop, export_xlsx, exposure, apply, slider, pixel, nm, import, calibrate;
-    HWND range, range_value, range_apply, zoom_in, zoom_out, reset, trace_mode, help;
+    HWND range, range_value, range_apply, zoom_in, zoom_out, reset, trace_mode, help, model;
     HWND devices, live, output, quick, precision;
     HWND cursor_list, cursor_add, cursor_delete, cursor_rename, cursor_a, cursor_b, cursor_unassign;
     HWND cursor_unit, cursor_x, cursor_go, cursor_delta, cursor_snap, cursor_precision;
@@ -460,16 +461,20 @@ static void layout(void)
     int width = to_dip(client.right);
     if (!app.chart || width < LAYOUT_MIN_WIDTH_DIP) return;
     RECT top = {dip(10), 0, 0, 0};
-    move(app.connect, top, 0, 8, 88, 30);
-    move(app.start, top, 96, 8, 95, 30);
-    move(app.start_menu, top, 192, 8, 28, 30);
-    move(app.stop, top, 226, 8, 64, 30);
-    move(app.export_xlsx, top, 305, 8, 108, 30);
-    move(app.copy, top, 419, 8, 86, 30);
-    move(app.data, top, 511, 8, 88, 30);
-    move(app.output, top, 605, 8, 84, 30);
-    move(app.help, top, 695, 8, 51, 30);
-    move(app.state_text, top, 758, 8, width - 778, 30);
+    // Compact only the toolbar on narrow screens, keeping all commands in reach.
+    bool compact = width < 1030;
+    const struct { HWND button; int wide, narrow; } tools[] = {
+        {app.connect, 88, 78}, {app.start, 95, 78}, {app.start_menu, 28, 24}, {app.stop, 64, 48},
+        {app.export_xlsx, 108, 92}, {app.copy, 86, 72}, {app.data, 88, 72}, {app.output, 84, 80},
+        {app.model, 86, 74}, {app.help, 51, 46}
+    };
+    int x = 0;
+    for (int i = 0; i < _countof(tools); ++i) {
+        int w = compact ? tools[i].narrow : tools[i].wide;
+        move(tools[i].button, top, x, 8, w, 30);
+        x += w + (tools[i].button == app.start ? 1 : compact ? 5 : 7);
+    }
+    move(app.state_text, top, x, 8, width - x - 20, 30);
 
     int bottom = client.bottom - dip(31);
     if (bottom <= dip(72)) return;
@@ -650,6 +655,9 @@ static bool available(int id)
     bool frame = presented_frame();
     switch (id) {
     case ID_HELP: case ID_ABOUT: case ID_EXIT: case ID_OUTPUT: case ID_OUTPUT_STATUS: return true;
+    case ID_MODEL: return !app.capture_request && state != CAM_SEARCHING && !active_capture() &&
+                          !frozen && !app.output_view.writing &&
+                          !output_busy(app.single_output.state);
     case ID_CONNECT: return !app.capture_request && state != CAM_SEARCHING && !active_capture();
     case ID_DEVICE:
         return !app.capture_request && state != CAM_SEARCHING && !active_capture() && !frozen &&
@@ -722,7 +730,7 @@ static void update_controls(void)
     const struct { HWND hwnd; int action_id; } controls[] = {
         {app.connect, ID_CONNECT}, {app.start, ID_START}, {app.start_menu, ID_START_MENU}, {app.stop, ID_STOP},
         {app.export_xlsx, ID_EXPORT_XLSX}, {app.apply, ID_APPLY}, {app.slider, ID_SLIDER}, {app.nm, ID_NM},
-        {app.devices, ID_DEVICE}, {app.live, ID_LIVE},
+        {app.devices, ID_DEVICE}, {app.live, ID_LIVE}, {app.model, ID_MODEL},
         {app.left_stop, ID_LEFT_STOP}, {app.hg_calibrate, ID_AUTO_HG}, {app.hg_apply, ID_HG_APPLY},
         {app.hg_cancel, ID_HG_CANCEL}, {app.calibrate, ID_CALIBRATE}, {app.quick, ID_QUICK},
         {app.import, ID_IMPORT}, {app.copy, ID_COPY}, {app.cursor_add, ID_CURSOR_ADD},
@@ -2195,8 +2203,10 @@ static void choose_trace_color(void)
 static bool action(int id)
 {
     read_camera(false);
+    if (id == ID_MODEL) poll_output();
     if (!available(id)) return true;
     switch (id) {
+    case ID_MODEL: model_show(app.window, app.instance); return true;
     case ID_QUICK: popup(app.quick, id); return true;
     case ID_OUTPUT: popup(app.output, id); return true;
     case ID_OUTPUT_STATUS: show_output_details(); return true;
@@ -2526,6 +2536,7 @@ static bool create_controls(void)
     app.copy = button(L"复制数组", ID_COPY);
     app.data = button(L"光谱数组", ID_DATA);
     app.output = button(L"数据输出…", ID_OUTPUT);
+    app.model = button(L"模型训练", ID_MODEL);
     app.help = button(L"帮助", ID_HELP);
     app.state_text = label(app.window, L"", SS_CENTER | SS_CENTERIMAGE | SS_ENDELLIPSIS, 0);
 
@@ -2615,7 +2626,7 @@ static bool create_controls(void)
     app.status = label(app.window, L"", SS_CENTERIMAGE | SS_ENDELLIPSIS, ID_STATUS);
 
     HWND children[] = {
-        app.connect, app.start, app.start_menu, app.stop, app.export_xlsx, app.copy, app.data, app.output, app.help,
+        app.connect, app.start, app.start_menu, app.stop, app.export_xlsx, app.copy, app.data, app.output, app.model, app.help,
         app.state_text, app.device_title, app.device_text, app.devices, app.exposure_title, app.exposure_label,
         app.exposure, app.apply, app.slider, app.live, app.frame_title, app.diagnostics,
         app.frame_text, app.cal_title, app.cal_text, app.calibrate, app.quick, app.import, app.pixel,
@@ -3045,7 +3056,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE unused, PWSTR command, int sho
     };
     plot_reset(&app.plot);
 
-    INITCOMMONCONTROLSEX common = { .dwSize = sizeof(common), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES };
+    INITCOMMONCONTROLSEX common = { .dwSize = sizeof(common), .dwICC = ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS };
     if (!InitCommonControlsEx(&common) || !plot_register(instance)) return 1;
     WNDCLASSEXW wc = {
         .cbSize = sizeof(wc), .lpfnWndProc = app_proc, .hInstance = instance,

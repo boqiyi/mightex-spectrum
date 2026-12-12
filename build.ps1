@@ -1,6 +1,6 @@
 ﻿# Requires Windows with Visual Studio (C++ desktop) and CMake.
 [CmdletBinding()]
-param()
+param([switch]$ModelChecks)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -49,7 +49,7 @@ $target = Join-Path $dist '光谱仪采集.exe'
 try {
     New-Item -ItemType Directory -Path $build | Out-Null
     Invoke-Checked $cmake @('-S', $source, '-B', $build, '-G', $generator, '-A', 'x64',
-        "-DCMAKE_GENERATOR_INSTANCE=$($vs.installationPath)", '-DBUILD_TESTING=ON')
+        "-DCMAKE_GENERATOR_INSTANCE=$($vs.installationPath)", '-DBUILD_TESTING=ON', "-DMODEL_CHECKS=$($ModelChecks.IsPresent)")
     Invoke-Checked $cmake @('--build', $build, '--config', 'Release', '--parallel')
     Invoke-Checked $ctest @('--test-dir', $build, '-C', 'Release', '--output-on-failure')
 

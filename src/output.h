@@ -23,6 +23,7 @@ typedef struct {
     OutputStatus book, batch;
     unsigned live_errors;
     bool live_failed;
+    bool writing; /* Includes queued and in-flight live exports after the camera stops. */
     DWORD live_error;
     wchar_t live_path[SPECTRUM_PATH];
 } OutputView;

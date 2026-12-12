@@ -29,7 +29,7 @@ typedef struct {
 static struct {
     SRWLOCK lock;
     HANDLE event, thread;
-    bool closing, live, full_rate, live_pending, live_queued, live_failed;
+    bool closing, live, full_rate, live_pending, live_queued, live_failed, live_writing;
     wchar_t recording_root[SPECTRUM_PATH];
     uint64_t session;
     ULONGLONG next_live;
@@ -570,6 +570,7 @@ static DWORD WINAPI output_worker(void *unused)
                 writer.live_queued = false;
                 writer.live_pending = false;
             }
+            writer.live_writing = snapshot || (record.targets & WRITE_LIVE);
             unsigned pending = record.targets;
             for (unsigned i = 0; i < writer.count && (pending & (WRITE_BOOK | WRITE_BATCH)) != (WRITE_BOOK | WRITE_BATCH); ++i)
                 pending |= writer.queue[(writer.start + i) % QUEUE_SIZE].targets;
@@ -609,6 +610,7 @@ bool output_open(bool live, const wchar_t *recording_root)
 {
     if (writer.event) return false;
     writer.closing = writer.full_rate = writer.live_pending = writer.live_queued = writer.live_failed = false;
+    writer.live_writing = false;
     writer.session = writer.next_live = 0;
     writer.live_errors = writer.start = writer.count = 0;
     writer.live_error = ERROR_SUCCESS;
@@ -688,6 +690,7 @@ void output_snapshot(OutputView *view)
 {
     AcquireSRWLockShared(&writer.lock);
     *view = (OutputView){.book = writer.book.status, .batch = writer.batch.status,
+        .writing = writer.count || writer.live_queued || writer.live_writing,
         .live_errors = writer.live_errors, .live_failed = writer.live_failed, .live_error = writer.live_error};
     wcscpy_s(view->live_path, _countof(view->live_path), writer.live_path);
     ReleaseSRWLockShared(&writer.lock);

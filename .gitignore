@@ -17,3 +17,10 @@ recordings/
 *.exp
 *.user
 CMakeUserPresets.json
+
+# Private laboratory data and local Python outputs
+/training_data/*
+!/training_data/README.md
+/model_runs/
+__pycache__/
+*.py[cod]

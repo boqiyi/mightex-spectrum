@@ -210,6 +210,7 @@ static int check_profile(const wchar_t *directory)
     restore_calibration();
     CHECK(app.profile_invalid && !app.cal.valid && !app.plot.wavelength && !spectrum_snapshot().cal.valid);
     CHECK(available(ID_START) == false && available(ID_STOP));
+    CHECK(!available(ID_MODEL));
     CHECK(command_calibration(&cal, app.view.model, app.view.serial, explicit_path));
     CHECK(commit_calibration(&cal, &error) && !app.profile_invalid && app.cal.valid);
     Options parsed;
@@ -325,11 +326,39 @@ static int check_feedback_layout(void)
     CHECK(wcsstr(text, L"正在采集") && wcsstr(text, L"Excel 录制失败"));
     app.view.state = CAM_OFFLINE;
     CHECK(available(ID_OUTPUT) && available(ID_OUTPUT_STATUS));
+    CHECK(available(ID_MODEL));
+    app.output_view.writing = true;
+    CHECK(!available(ID_MODEL));
+    app.output_view.writing = false;
+    app.output_view.batch.state = OUTPUT_FINISHING;
+    CHECK(!available(ID_MODEL));
+    app.output_view.batch.state = OUTPUT_DONE;
+    app.output_view.book.state = OUTPUT_ACTIVE;
+    CHECK(!available(ID_MODEL));
+    app.output_view.book.state = OUTPUT_DONE;
+    app.single_output.state = OUTPUT_ACTIVE;
+    CHECK(!available(ID_MODEL));
+    app.single_output.state = OUTPUT_DONE;
+    CHECK(available(ID_MODEL));
     fixture();
     const UINT scales[] = {96, 120, 144, 192};
     for (int i = 0; i < _countof(scales); ++i) {
         test_dpi = scales[i];
         set_fonts();
+        for (int extra = 0; extra <= 400; extra += 400) {
+            RECT client, window, output, model, help, state;
+            GetWindowRect(app.window, &window);
+            GetClientRect(app.window, &client);
+            SetWindowPos(app.window, NULL, 0, 0, dip(LAYOUT_MIN_WIDTH_DIP + extra) + window.right - window.left - client.right,
+                         dip(740), SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+            layout();
+            GetWindowRect(app.output, &output);
+            GetWindowRect(app.model, &model);
+            GetWindowRect(app.help, &help);
+            GetWindowRect(app.state_text, &state);
+            CHECK(output.right <= model.left && model.right <= help.left && help.right <= state.left);
+            CHECK(model.right - model.left >= dip(74) - 1 && state.right > state.left);
+        }
         MoveWindow(app.left_panel, 0, 0, dip(LAYOUT_LEFT_MIN_DIP), dip(400), FALSE);
         app.left_scroll = 80;
         set_left_text(app.frame_text, L"有光照  ·  帧曝光 6500.0 ms\n峰值像素 1720   强度 65535 / 净 64655\n峰值波长 546.074 nm\n半高全宽 —\n平均 2500.6   满量程 1 点 · SDK 饱和");
